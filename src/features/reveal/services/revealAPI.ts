@@ -1,5 +1,18 @@
-import { currentUserId, getIdToken } from "../../auth/auth";
+import { getSessionToken } from "../../composer/composerApi";
 import type { GiftResult, RevealGift, RevealSignature, RevealStatus } from "../types";
+
+let cachedUserId = "local";
+
+function decodeSub(token: string): string | null {
+  try {
+    const payload = token.split(".")[1]?.replace(/-/g, "+").replace(/_/g, "/");
+    if (!payload) return null;
+    const parsed = JSON.parse(atob(payload)) as { sub?: unknown };
+    return typeof parsed.sub === "string" && parsed.sub ? parsed.sub : null;
+  } catch {
+    return null;
+  }
+}
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, "");
 
@@ -21,8 +34,10 @@ export class RevealApiError extends Error {
 async function apiRequest<T>(roomId: string, path: string, method = "GET"): Promise<T> {
   if (!API_BASE_URL) throw new RevealApiError(0, "The AWS API URL is not configured.");
 
-  const token = getIdToken();
+  const token = await getSessionToken();
   if (!token) throw new RevealApiError(401, "Please sign in again.");
+  const sub = decodeSub(token);
+  if (sub) cachedUserId = sub;
 
   const response = await fetch(`${API_BASE_URL}/rooms/${encodeURIComponent(roomId)}${path}`, {
     method,
@@ -125,7 +140,7 @@ export async function getMySignature(roomId: string): Promise<RevealSignature> {
 // Purely cosmetic: the server decides what the person may actually see.
 // Namespaced by room AND user so two accounts on one laptop never share state.
 // ---------------------------------------------------------------------------
-const stageKey = (roomId: string) => `coatloop:reveal:${roomId}:${currentUserId()}`;
+const stageKey = (roomId: string) => `coatloop:reveal:${roomId}:${cachedUserId}`;
 
 export function readStage(roomId: string): number {
   try {
