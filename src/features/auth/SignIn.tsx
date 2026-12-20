@@ -26,7 +26,7 @@ export function SignIn({ onDone }: { onDone: () => void }) {
   return (
     <main className="min-h-screen grid place-items-center px-4">
       <div className="w-full max-w-sm rounded-3xl border border-line bg-paper p-8 shadow-sm">
-        <p className="text-center text-xs font-bold uppercase tracking-[0.3em] text-berry">CoatLoop</p>
+        <p className="text-center text-xs font-bold uppercase tracking-[0.3em] text-berry">santa.exe</p>
         <h1 className="mt-3 text-center font-serif text-3xl text-pine">Sign in to your exchange</h1>
 
         <div className="mt-7 space-y-3">
