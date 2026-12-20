@@ -74,6 +74,13 @@ The React frontend and the shared Node.js Lambda use TypeScript. Vite builds the
 - **Minimum-change repair.** If a participant leaves, the repair algorithm assigns a cost of zero to keeping an existing pair and one to changing it. Memoized bitmask dynamic programming finds a valid assignment with the fewest changes among the remaining participants.
 - **Sealed gifts.** If a repair requires consent, the host must resolve that step before proceeding. A card written for one recipient never transfers to another.
 
+### Gift composer and media uploads
+
+- **Composer experience.** Each giver writes a short title (up to 60 characters) and a letter (up to 2,000 characters) with five optional writing prompts, a collapsible recipient wishlist hint, a handwritten/classic style toggle, and a live preview that keeps the sender’s signature hidden.
+- **Assignment-bound drafts.** Drafts autosave roughly one second after typing stops under `PK = ROOM#<id>`, `SK = CARD#<assignmentId>`. Text state is kept separate from upload state so a failed photo upload never clears the letter. Saving, uploading, or sealing against an obsolete `assignmentId` or an already-sealed card returns `409`.
+- **Private S3 uploads.** Photos (JPEG, PNG, or WebP up to 5 MB) are validated on both client and server and uploaded directly to the private, encrypted S3 bucket via 5-minute presigned `PUT` URLs under immutable random keys (`rooms/{roomId}/{assignmentId}/{uuid}.{ext}`). The upload route also supports optional audio validation up to 2 MB.
+- **Verified sealing.** Before sealing, Lambda checks S3 with `HeadObject` to confirm the uploaded photo exists and meets type and size limits, then transitions the card to `SEALED` with a conditional DynamoDB update on `status` and `version`. Sealed cards are read-only, while late sealing after `revealAt` stays allowed for unfinished gifts.
+
 ### Gift storage and reveal
 
 Drafts autosave against the active assignment. Photos upload directly to private S3 storage through presigned URLs. The reveal service checks both the current assignment and recipient before returning a card.

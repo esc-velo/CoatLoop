@@ -75,7 +75,12 @@ export function ComposerPage({ roomId }: ComposerPageProps) {
       const data = await getDraft(roomId);
       setCard(data.card);
       setRecipientName(data.recipientName);
-      setRecipientWishlist(data.recipientWishlist);
+      const rawWishlist = data.recipientWishlist as string | string[] | null | undefined;
+      setRecipientWishlist(
+        Array.isArray(rawWishlist)
+          ? rawWishlist.filter(Boolean).join(', ') || null
+          : rawWishlist ?? null
+      );
       setTitle(data.card.title);
       setLetter(data.card.letter);
       setPromptUsed(data.card.promptUsed);
