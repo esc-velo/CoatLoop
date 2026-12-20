@@ -59,6 +59,12 @@ flowchart TD
 
 The React frontend and the shared Node.js Lambda use TypeScript. Vite builds the web app, Tailwind CSS provides the styling, and Vitest runs the frontend and backend tests.
 
+### Authentication, rooms and wishlists
+
+- **Authentication:** Users sign up and sign in with Amazon Cognito. API Gateway verifies their JWT before allowing access to protected routes.
+- **Rooms:** A host can create a room and share an invitation link. Participants can join and view the lobby.
+- **Wishlists:** Everyone, including the host, can submit a wishlist before the draw. The lobby shows whether each person is ready without exposing their wishlist. Wishlist updates are allowed only in the lobby and atomically update the room version.
+
 ### Room lifecycle
 
 | State | Available actions | Rule enforced by the backend |
