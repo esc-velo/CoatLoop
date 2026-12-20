@@ -4,7 +4,7 @@
 
 **A Secret Santa memory exchange for friends spending winter apart.**
 
-[Live demo](https://w9j2u2h9lg--coatloop.amplify.app/) · [Architecture](#architecture) · [Technical details](#technical-details) · [Usability guidelines](#usability-guidelines)
+[Live demo](https://coatloop.amplify.app/) · [Architecture](#architecture) · [Technical details](#technical-details) · [Usability guidelines](#usability-guidelines)
 
 </div>
 
