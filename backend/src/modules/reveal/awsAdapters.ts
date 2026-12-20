@@ -4,6 +4,7 @@ import {
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
+  UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 
 import { createS3MediaStorage } from '../composer/awsAdapters';
@@ -14,6 +15,7 @@ import type {
   RevealAssignment,
   RevealCard,
   OpeningRecord,
+  RoomMeta,
   SenderProfile,
 } from './types';
 
@@ -168,9 +170,37 @@ export function createDynamoRevealRepository(options: {
       }
     },
 
-    async getRoomPhase(roomId: string): Promise<string> {
+    async getRoomMeta(roomId: string): Promise<RoomMeta | null> {
       const item = await getItem(roomId, 'META');
-      return item?.phase ?? 'UNKNOWN';
+      if (!item) return null;
+      return {
+        phase: item.phase ?? 'UNKNOWN',
+        revealAt: typeof item.revealAt === 'string' ? item.revealAt : null,
+      };
+    },
+
+    async markRevealed(roomId: string): Promise<void> {
+      try {
+        await client.send(
+          new UpdateCommand({
+            TableName: tableName,
+            Key: key(roomId, 'META'),
+            // Bump `version` like every other META writer so optimistic
+            // locking in rooms/matching sees the change.
+            UpdateExpression: 'SET #phase = :revealed, #v = #v + :one',
+            ConditionExpression: '#phase = :drawn',
+            ExpressionAttributeNames: { '#phase': 'phase', '#v': 'version' },
+            ExpressionAttributeValues: {
+              ':revealed': 'REVEALED',
+              ':drawn': 'DRAWN',
+              ':one': 1,
+            },
+          })
+        );
+      } catch (err) {
+        if (err instanceof Error && err.name === 'ConditionalCheckFailedException') return;
+        throw err;
+      }
     },
 
     async getSenderProfile(

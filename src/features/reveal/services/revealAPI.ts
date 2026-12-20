@@ -1,116 +1,145 @@
+import { currentUserId, getIdToken } from "../../auth/auth";
+import type { GiftResult, RevealGift, RevealSignature, RevealStatus } from "../types";
 
-import type {
-  RevealGift,
-  RevealStatus,
-  RevealSignature,
-} from "../types";
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, "");
 
-const ROOM_ID = import.meta.env.VITE_ROOM_ID || "room-winter-2026";
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "");
-const STORAGE_KEY = `coatloop:reveal:${ROOM_ID}`;
+/**
+ * Offline demo: only when no API is configured AND we are running locally
+ * (npm run dev) or the URL has ?demo=1. A production build without an API URL
+ * shows a clear error instead of silently serving fake data.
+ */
+const MOCK =
+  !API_BASE_URL &&
+  (import.meta.env.DEV || new URLSearchParams(window.location.search).has("demo"));
 
-const mockGift: RevealGift = {
-  assignmentId: "mock-assign-1",
-  title: "The memories we made",
-  letter:
-    "I still remember those random evenings when we would sit together, laugh about absolutely nothing and somehow make the best memories. Merry Christmas!",
-  photoUrl: null,
-  audioUrl: null,
-};
-
-function readProgress(): { opened: boolean; stage: number } {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? JSON.parse(saved) : { opened: false, stage: 0 };
-  } catch {
-    return { opened: false, stage: 0 };
+export class RevealApiError extends Error {
+  constructor(public status: number, message: string, public code?: string) {
+    super(message);
   }
 }
 
-function saveProgress(progress: { opened: boolean; stage: number }) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
-}
+async function apiRequest<T>(roomId: string, path: string, method = "GET"): Promise<T> {
+  if (!API_BASE_URL) throw new RevealApiError(0, "The AWS API URL is not configured.");
 
-async function apiRequest<T>(path: string, method = "GET"): Promise<T> {
-  if (!API_BASE_URL) {
-    throw new Error("AWS API URL is not configured.");
-  }
+  const token = getIdToken();
+  if (!token) throw new RevealApiError(401, "Please sign in again.");
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${API_BASE_URL}/rooms/${encodeURIComponent(roomId)}${path}`, {
     method,
-    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    headers: { Authorization: `Bearer ${token}` },
   });
 
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(data.message || data.error || `API error: ${response.status}`);
+    throw new RevealApiError(response.status, data.message || `Request failed (${response.status})`, data.code);
   }
-
   return data as T;
 }
 
-export async function getRevealStatus(): Promise<RevealStatus> {
-  if (!API_BASE_URL) {
+// ---------------------------------------------------------------------------
+// Offline demo data (?demo=1 or npm run dev with no API URL)
+// ---------------------------------------------------------------------------
+const DEMO_REVEAL_AT = Date.now() + 12_000;
+let demoOpened = false;
+
+const demoGift = (): RevealGift => ({
+  assignmentId: "demo-assign-1",
+  title: "The memories we made",
+  letter:
+    "I still remember those random evenings when we would sit together, laugh about absolutely nothing and somehow make the best memories.\n\nMerry Christmas!",
+  photoUrl: null,
+  audioUrl: null,
+  opened: demoOpened,
+});
+
+// ---------------------------------------------------------------------------
+// Server calls
+// ---------------------------------------------------------------------------
+
+/** Shape returned by the rooms module: GET /rooms/{id}/status. */
+interface RoomsStatus {
+  room: { phase: RevealStatus["phase"]; revealAt: string };
+  members: { status: string }[];
+  progress: { sealed: number; opened: number };
+  serverTime: string;
+}
+
+export async function getRevealStatus(roomId: string): Promise<RevealStatus> {
+  if (MOCK) {
     return {
-      roomId: ROOM_ID,
-      phase: "REVEALED",
+      roomId,
+      phase: "DRAWN",
       serverTime: new Date().toISOString(),
-      revealAt: new Date(Date.now() - 60_000).toISOString(),
-      openedCount: 2,
+      revealAt: new Date(DEMO_REVEAL_AT).toISOString(),
+      openedCount: demoOpened ? 3 : 2,
       totalGifts: 4,
-      giftStatus: "READY",
     };
   }
 
-  return apiRequest<RevealStatus>(`/rooms/${ROOM_ID}/status`);
+  const s = await apiRequest<RoomsStatus>(roomId, "/status");
+  return {
+    roomId,
+    phase: s.room.phase,
+    serverTime: s.serverTime,
+    revealAt: s.room.revealAt,
+    openedCount: s.progress.opened,
+    totalGifts: s.members.filter((m) => m.status === "ACTIVE").length,
+  };
 }
 
-export async function getMyGift(): Promise<RevealGift> {
-  if (!API_BASE_URL) return mockGift;
-  return apiRequest<RevealGift>(`/rooms/${ROOM_ID}/me/gift`);
-}
-
-export async function openMyGift() {
-  if (API_BASE_URL) {
-    const result = await apiRequest<{ success: boolean }>(
-      `/rooms/${ROOM_ID}/me/open`,
-      "POST"
-    );
-    const progress = readProgress();
-    progress.opened = true;
-    progress.stage = Math.max(progress.stage, 1);
-    saveProgress(progress);
-    return result;
+export async function getMyGift(roomId: string): Promise<GiftResult> {
+  if (MOCK) {
+    return Date.now() < DEMO_REVEAL_AT ? { kind: "locked" } : { kind: "ready", gift: demoGift() };
   }
 
-  const progress = readProgress();
-  progress.opened = true;
-  progress.stage = Math.max(progress.stage, 1);
-  saveProgress(progress);
-  return { success: true };
-}
-
-export async function advanceRevealStage(stage: number) {
-  const progress = readProgress();
-  progress.stage = Math.max(progress.stage, stage);
-  saveProgress(progress);
-}
-
-export async function getRevealProgress() {
-  return readProgress();
-}
-
-export async function getMySignature(): Promise<RevealSignature> {
-  const progress = readProgress();
-
-  if (!progress.opened || progress.stage < 2) {
-    throw new Error("The signature is still locked.");
+  try {
+    const gift = await apiRequest<RevealGift>(roomId, "/me/gift");
+    return { kind: "ready", gift };
+  } catch (e) {
+    if (e instanceof RevealApiError) {
+      if (e.code === "NOT_SEALED") return { kind: "wrapping" };
+      if (e.code === "NOT_YET" || e.code === "NOT_DRAWN") return { kind: "locked" };
+    }
+    throw e;
   }
+}
 
-  if (API_BASE_URL) {
-    return apiRequest<RevealSignature>(`/rooms/${ROOM_ID}/me/signature`);
+export async function openMyGift(roomId: string): Promise<void> {
+  if (MOCK) {
+    demoOpened = true;
+    return;
   }
+  await apiRequest(roomId, "/me/open", "POST");
+}
 
-  return { senderName: "Your Secret Santa 🎅" };
+export async function getMySignature(roomId: string): Promise<RevealSignature> {
+  if (MOCK) return { senderName: "Rahini 🎅" };
+  // No client-side gate here on purpose: the server refuses with 403 until the gift is opened.
+  return apiRequest<RevealSignature>(roomId, "/me/signature");
+}
+
+// ---------------------------------------------------------------------------
+// Which of the three unwrapping steps this browser last reached.
+// Purely cosmetic: the server decides what the person may actually see.
+// Namespaced by room AND user so two accounts on one laptop never share state.
+// ---------------------------------------------------------------------------
+const stageKey = (roomId: string) => `coatloop:reveal:${roomId}:${currentUserId()}`;
+
+export function readStage(roomId: string): number {
+  try {
+    const n = Number(localStorage.getItem(stageKey(roomId)));
+    return Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveStage(roomId: string, stage: number) {
+  try {
+    localStorage.setItem(stageKey(roomId), String(Math.max(readStage(roomId), stage)));
+  } catch {
+    // Private mode: the page still works, it just cannot resume mid-way.
+  }
 }

@@ -1,13 +1,57 @@
-
 import type { RevealDeps, ApiResult, OpeningRecord } from "./types";
 
-const getNow = (deps: RevealDeps): string =>
-  (deps.now ?? (() => new Date()))().toISOString();
+const clock = (deps: RevealDeps): Date => (deps.now ?? (() => new Date()))();
+const getNow = (deps: RevealDeps): string => clock(deps).toISOString();
 
-const error = (statusCode: number, message: string): ApiResult => ({
+const error = (
+  statusCode: number,
+  message: string,
+  extra: Record<string, unknown> = {}
+): ApiResult => ({
   statusCode,
-  body: { message }
+  body: { message, ...extra }
 });
+
+/**
+ * Server-side time lock. The browser clock is never consulted: the gift opens
+ * only when the SERVER clock has reached the room's revealAt. The first
+ * request after that moment also flips the room DRAWN -> REVEALED, which is
+ * what makes the matching module reject any later repair.
+ *
+ * Returns null when unlocked, otherwise the error response to send.
+ */
+async function requireUnlocked(
+  deps: RevealDeps,
+  roomId: string
+): Promise<ApiResult | null> {
+  const meta = await deps.repo.getRoomMeta(roomId);
+
+  if (!meta) return error(404, "Room not found.");
+  if (meta.phase === "REVEALED") return null;
+
+  if (meta.phase !== "DRAWN") {
+    return error(409, "Names have not been drawn yet.", { code: "NOT_DRAWN" });
+  }
+
+  const revealAt = Date.parse(meta.revealAt ?? "");
+
+  if (!Number.isFinite(revealAt) || clock(deps).getTime() < revealAt) {
+    return error(409, "Your gift is still wrapped.", {
+      code: "NOT_YET",
+      unlocksAt: meta.revealAt
+    });
+  }
+
+  try {
+    await deps.repo.markRevealed(roomId);
+  } catch {
+    // Unlocking must not fail because the phase bookkeeping write failed;
+    // the next request retries it. Nothing private is logged.
+    console.error("reveal: could not mark room as revealed");
+  }
+
+  return null;
+}
 
 // GET /rooms/{id}/me/gift
 export async function getGift(
@@ -15,16 +59,13 @@ export async function getGift(
   roomId: string,
   recipientId: string
 ): Promise<ApiResult> {
-  const phase = await deps.repo.getRoomPhase(roomId);
-
-  if (phase !== "REVEALED") {
-    return error(409, "The gift is not available yet.");
-  }
+  const locked = await requireUnlocked(deps, roomId);
+  if (locked) return locked;
 
   const assignment = await deps.repo.getRecipientAssignment(roomId, recipientId);
 
   if (!assignment) {
-    return error(404, "No gift assignment found.");
+    return error(404, "No gift assignment found.", { code: "NO_ASSIGNMENT" });
   }
 
   const card = await deps.repo.getCard(roomId, assignment.assignmentId);
@@ -35,7 +76,8 @@ export async function getGift(
     card.recipientId !== recipientId ||
     card.assignmentId !== assignment.assignmentId
   ) {
-    return error(404, "No sealed gift is available.");
+    // The giver has not sealed yet: the UI shows "Still being wrapped...".
+    return error(404, "Your gift is still being wrapped.", { code: "NOT_SEALED" });
   }
 
   const photoUrl = card.photoKey
@@ -46,6 +88,10 @@ export async function getGift(
     ? await deps.storage.createPresignedGetUrl(card.audioKey, 300)
     : null;
 
+  // Lets a refreshed page, or a second device, resume after "open envelope".
+  const opening = await deps.repo.getOpening(roomId, recipientId);
+  const opened = !!opening && opening.assignmentId === assignment.assignmentId;
+
   return {
     statusCode: 200,
     body: {
@@ -54,7 +100,9 @@ export async function getGift(
       letter: card.letter,
       photoUrl,
       audioUrl,
-      sealedAt: card.sealedAt
+      sealedAt: card.sealedAt,
+      opened,
+      openedAt: opened ? opening!.openedAt : null
     }
   };
 }
@@ -65,39 +113,31 @@ export async function openGift(
   roomId: string,
   recipientId: string
 ): Promise<ApiResult> {
-  const phase = await deps.repo.getRoomPhase(roomId);
-
-  if (phase !== "REVEALED") {
-    return error(409, "The reveal has not started yet.");
-  }
+  const locked = await requireUnlocked(deps, roomId);
+  if (locked) return locked;
 
   const assignment = await deps.repo.getRecipientAssignment(roomId, recipientId);
 
   if (!assignment) {
-    return error(404, "No gift assignment found.");
+    return error(404, "No gift assignment found.", { code: "NO_ASSIGNMENT" });
   }
 
   const card = await deps.repo.getCard(roomId, assignment.assignmentId);
 
   if (!card || card.status !== "SEALED" || card.recipientId !== recipientId) {
-    return error(409, "The sealed gift is not available.");
+    return error(409, "The sealed gift is not available.", { code: "NOT_SEALED" });
   }
+
+  const alreadyOpened = (existing: OpeningRecord): ApiResult =>
+    existing.assignmentId !== assignment.assignmentId
+      ? error(409, "The gift assignment has changed.")
+      : {
+          statusCode: 200,
+          body: { message: "Gift already opened.", openedAt: existing.openedAt }
+        };
 
   const existing = await deps.repo.getOpening(roomId, recipientId);
-
-  if (existing) {
-    if (existing.assignmentId !== assignment.assignmentId) {
-      return error(409, "The gift assignment has changed.");
-    }
-
-    return {
-      statusCode: 200,
-      body: {
-        message: "Gift already opened.",
-        openedAt: existing.openedAt
-      }
-    };
-  }
+  if (existing) return alreadyOpened(existing);
 
   const record: OpeningRecord = {
     recipientId,
@@ -108,15 +148,17 @@ export async function openGift(
   const saved = await deps.repo.putOpeningIfAbsent(roomId, record);
 
   if (!saved) {
-    return error(409, "The gift opening could not be recorded.");
+    // Lost a race with another tab/device: the conditional write guarantees
+    // exactly one OPEN# record, so report the winner's record as success.
+    const winner = await deps.repo.getOpening(roomId, recipientId);
+    return winner
+      ? alreadyOpened(winner)
+      : error(409, "The gift opening could not be recorded.");
   }
 
   return {
     statusCode: 200,
-    body: {
-      message: "Gift opened successfully.",
-      openedAt: record.openedAt
-    }
+    body: { message: "Gift opened successfully.", openedAt: record.openedAt }
   };
 }
 
@@ -138,10 +180,7 @@ export async function getSignature(
     return error(409, "The gift assignment has changed.");
   }
 
-  const sender = await deps.repo.getSenderProfile(
-  roomId,
-  assignment.giverId
-  );
+  const sender = await deps.repo.getSenderProfile(roomId, assignment.giverId);
 
   if (!sender) {
     return error(404, "Sender profile not found.");

@@ -26,6 +26,11 @@ export interface OpeningRecord {
   openedAt: string;
 }
 
+export interface RoomMeta {
+  phase: string;
+  revealAt: string | null;
+}
+
 export interface SenderProfile {
   userId: string;
   displayName: string;
@@ -52,7 +57,11 @@ export interface RevealRepository {
     record: OpeningRecord
   ): Promise<boolean>;
 
-  getRoomPhase(roomId: string): Promise<string>;
+  /** Room phase plus the reveal moment; null when the room does not exist. */
+  getRoomMeta(roomId: string): Promise<RoomMeta | null>;
+
+  /** Idempotently moves DRAWN -> REVEALED (no-op in any other phase). */
+  markRevealed(roomId: string): Promise<void>;
 
   getSenderProfile(
     roomId: string,
