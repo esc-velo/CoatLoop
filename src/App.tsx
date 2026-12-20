@@ -12,9 +12,7 @@ export default function App() {
   const query = new URLSearchParams(window.location.search);
   const roomId = query.get('roomId')?.trim() ?? '';
 
-  const [page, setPage] = useState<Page>(
-    USE_MOCK && query.get('preview') !== 'matching' ? 'composer' : 'matching'
-  );
+  const [page, setPage] = useState<Page>( 'matching' );
   const [editing, setEditing] = useState('');
 
   const api = useMemo(
